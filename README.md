@@ -1,12 +1,12 @@
 # port-scanner
 
-By [zxndmxn](https://github.com/zxndmxn) · [kamas.dev](https://kamas.dev)
+**Which ports answer, which refuse, which stay silent, and what the open ones say.**
 
-A TCP connect scanner for one host or a range up to /24. It reports each port as
-open, closed or filtered and shows the banner a service sends. A single static
-Linux binary with no dependencies, no telemetry and no root.
+<img src="docs/hero.svg" width="480" alt="Four doors: two open, one closed, one unknown">
 
-**Use it only on systems you own or are authorized to test.**
+A TCP connect scanner for one host or up to a /24. One static Linux binary: no dependencies, no root, no telemetry.
+
+## Try it
 
 ```
 $ port-scanner -p 42022,42025,42080,42081,42443 127.0.0.1
@@ -20,28 +20,41 @@ $ port-scanner -p 42022,42025,42080,42081,42443 127.0.0.1
   3 open, 1 closed, 1 filtered
 ```
 
-The ports above belong to throwaway listeners on the loopback address. The one
-on 42025 sends terminal colour codes; the escape bytes are removed before
-printing, so what is left is harmless text. SERVICE is empty because these port
-numbers are not in the built-in list.
+Those are throwaway loopback listeners. The one on 42025 sends colour codes; the escape bytes are stripped before printing.
 
 ## Install
 
-From the releases page, download the binary and `SHA256SUMS`, then:
+Download the binary and `SHA256SUMS` from the releases page, then:
 
 ```
 sha256sum -c SHA256SUMS
 install -Dm755 port-scanner-linux-amd64 ~/.local/bin/port-scanner
 ```
 
-Or build it with Go 1.26.12 or newer (Go 1.21 and later download it on demand
-unless `GOTOOLCHAIN=local` is set):
+Or with Go 1.26.12+: `go install github.com/zxndmxn/port-scanner@v0.1.1`
+
+## Use
 
 ```
-go install github.com/zxndmxn/port-scanner@v0.1.1
+port-scanner 127.0.0.1                  # top 100 ports
+port-scanner -p 22,80,8000-8100 HOST
+port-scanner --json 192.0.2.0/28
 ```
 
-## Usage
+## The three states
+
+| State | What happened |
+|-------|---------------|
+| open | The connection was accepted. |
+| closed | The connection was refused: a TCP reset, or an ICMP port-unreachable reply. |
+| filtered | No answer within `--timeout`, or an ICMP reply saying the host, network or protocol is unreachable or prohibited. It does not mean closed. |
+
+## Limits
+
+TCP only. No UDP, SYN scan, service or OS detection, or stealth. One attempt per port, so a lost packet reads as filtered. Every connection shows up in the target's logs.
+
+<details>
+<summary><b>All flags, ranges and exit codes</b></summary>
 
 ```
 port-scanner [flags] HOST|CIDR
@@ -73,13 +86,10 @@ state. Above that they are counted, and `--json` lists them as ranges in
 **Exit codes:** `0` the scan finished, `2` usage error, a probe that could not
 be made, output that could not be written, or an interrupted scan. Open ports do not change the exit code.
 
-## The three states
+</details>
 
-| State | What happened |
-|-------|---------------|
-| open | The connection was accepted. |
-| closed | The connection was refused: a TCP reset, or an ICMP port-unreachable reply. |
-| filtered | No answer within `--timeout`, or an ICMP reply saying the host, network or protocol is unreachable or prohibited. It does not mean closed. |
+<details>
+<summary><b>States in detail, interrupts and banners</b></summary>
 
 If this machine itself cannot make an attempt (no route to the network, no free
 local ports), the port gets no state. The scan reports how many probes failed
@@ -89,7 +99,7 @@ Ctrl+C stops the scan, prints what was found so far and exits 2, also when only
 banners were still being read. Ports and hosts it never reached are counted as
 not scanned, and `--json` says `"interrupted": true`. A second Ctrl+C kills it.
 
-## Banners
+### Banners
 
 Up to 256 bytes are read from each open port, until the first newline or the
 banner timeout. Control, formatting and blank characters are removed. Text
@@ -98,16 +108,10 @@ there is neither, and ends it with `…`. `--json` keeps all of it. Nothing is e
 sent, so services that wait for the client to speak first, such as HTTP and TLS,
 show no banner.
 
-## The top-ports list
+</details>
 
-The 100 ports, their order and their short names were written by hand for this
-project (`internal/scanner/services.go`) and are under the same MIT license. The
-order is a judgment call, not measured data. It is deliberately not taken from
-nmap's `nmap-services` file, which is under the Nmap Public Source License.
-
-SERVICE is what usually listens on that port number. It is not detected.
-
-## Compared with nmap
+<details>
+<summary><b>Compared with nmap</b></summary>
 
 All 65535 ports on 127.0.0.1, `port-scanner --rate 5000 -p 1-65535` against
 `nmap -sT -Pn -n -p-` (nmap 7.94SVN): the same open ports, the same one
@@ -121,7 +125,10 @@ Where the two differ:
   so a lost packet on a real network shows as filtered.
 - **Order.** nmap shuffles ports. This goes in the order given.
 
-## Limits
+</details>
+
+<details>
+<summary><b>Every limit, and the top-ports list</b></summary>
 
 - TCP only. No UDP, no SYN scan, no service or OS detection, no stealth or
   evasion features. Every connection shows up in the target's logs.
@@ -132,7 +139,17 @@ Where the two differ:
   port look open.
 - Linux only.
 
-## Development
+The 100 ports, their order and their short names were written by hand for this
+project (`internal/scanner/services.go`) and are under the same MIT license. The
+order is a judgment call, not measured data. It is deliberately not taken from
+nmap's `nmap-services` file, which is under the Nmap Public Source License.
+
+SERVICE is what usually listens on that port number. It is not detected.
+
+</details>
+
+<details>
+<summary><b>Build and test</b></summary>
 
 ```
 go vet ./...
@@ -150,6 +167,10 @@ GOTOOLCHAIN=go1.26.12 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -ldflags "-s -w -X main.version=v0.1.1" -o port-scanner-linux-amd64 .
 ```
 
-## License
+</details>
 
-MIT
+---
+
+Use it only on systems you own or are authorized to test.
+
+By [zxndmxn](https://github.com/zxndmxn) · [kamas.dev](https://kamas.dev) · [MIT](LICENSE)
