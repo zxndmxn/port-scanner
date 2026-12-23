@@ -35,6 +35,9 @@ type Options struct {
 	Rate          int // new connections per second, across all hosts
 	Timeout       time.Duration
 	BannerTimeout time.Duration
+	// HasRoute reports whether this machine has a route to an address. Nil
+	// asks the kernel.
+	HasRoute func(netip.AddrPort) bool
 	// Dial replaces the network in tests.
 	Dial func(ctx context.Context, address string) (net.Conn, error)
 }
@@ -48,6 +51,8 @@ type Result struct {
 	Done    int
 	Errors  int
 	Error   string // the first local error
+	// Interrupted: the context ended before all probes and banners were done.
+	Interrupted bool
 }
 
 // State returns the state of port index p on host index h.
@@ -72,6 +77,10 @@ func Scan(ctx context.Context, hosts []netip.Addr, ports []uint16, o Options) *R
 		}
 	}
 
+	if o.HasRoute == nil {
+		o.HasRoute = hasRoute
+	}
+
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	jobs := make(chan int)
@@ -85,7 +94,10 @@ func Scan(ctx context.Context, hosts []netip.Addr, ports []uint16, o Options) *R
 				if state == Unscanned {
 					continue
 				}
+				// An open port whose banner wait was cut off.
+				cut := state == Open && ctx.Err() != nil
 				mu.Lock()
+				r.Interrupted = r.Interrupted || cut
 				r.states[i] = state
 				r.Done++
 				if banner != "" {
@@ -131,6 +143,9 @@ dispatch:
 	}
 	close(jobs)
 	wg.Wait()
+	if ctx.Err() != nil && r.Done < r.Total() {
+		r.Interrupted = true
+	}
 	return r
 }
 
@@ -146,6 +161,11 @@ func probe(ctx context.Context, addr netip.AddrPort, o Options) (State, string, 
 			return Unscanned, "", nil
 		}
 		s := classify(err)
+		// These come back both from a firewall's ICMP reply and from this
+		// machine having no way there. The routing table tells them apart.
+		if s == Failed && unreachable(err) && o.HasRoute(addr) {
+			s = Filtered
+		}
 		if s != Failed {
 			err = nil
 		}
@@ -170,6 +190,28 @@ func classify(err error) State {
 		return Filtered
 	}
 	return Failed
+}
+
+// unreachable matches the errors Linux gives for ICMP net unreachable or
+// prohibited, protocol unreachable, and unknown or isolated hosts.
+func unreachable(err error) bool {
+	for _, e := range []syscall.Errno{syscall.ENETUNREACH, syscall.ENOPROTOOPT, syscall.ENONET, syscall.EHOSTDOWN} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasRoute looks the address up in the routing table. Connecting a UDP socket
+// does that and sends nothing.
+func hasRoute(addr netip.AddrPort) bool {
+	c, err := net.Dial("udp", addr.String())
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 // readBanner reads what the service sends on its own, up to the first newline.

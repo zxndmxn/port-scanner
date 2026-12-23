@@ -7,12 +7,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/zxndmxn/port-scanner/internal/scanner"
 )
@@ -25,6 +28,36 @@ const (
 	maxRate    = 5000
 	maxTimeout = 30 * time.Second
 )
+
+// resolve and termWidth are replaced in tests.
+var (
+	resolve   = scanner.Resolve
+	termWidth = ttyWidth
+)
+
+// ttyWidth asks the terminal for its width. It is 0 when w is not a terminal.
+func ttyWidth(w io.Writer) int {
+	f, ok := w.(*os.File)
+	if !ok {
+		return 0
+	}
+	var size struct{ row, col, x, y uint16 }
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size))); errno != 0 {
+		return 0
+	}
+	return int(size.col)
+}
+
+// textWidth is the terminal's width, else $COLUMNS, else 80.
+func textWidth(w io.Writer) int {
+	if n := termWidth(w); n > 0 {
+		return n
+	}
+	if n, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && n > 0 {
+		return n
+	}
+	return 80
+}
 
 // buildVersion prefers the -ldflags value, then the module version that
 // "go install ...@vX.Y.Z" and a tagged checkout record.
@@ -143,26 +176,42 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail("%s", err)
 	}
 	target := fs.Arg(0)
-	hosts, skipped, err := scanner.Resolve(ctx, target)
-	if err != nil {
+	hosts, others, err := resolve(ctx, target)
+	var rep *scanner.Report
+	switch {
+	case err != nil && ctx.Err() != nil:
+		// Interrupted during the name lookup: still print a report.
+		rep = &scanner.Report{Target: scanner.Clean(target, 260), Ports: scanner.Ranges(list), Interrupted: true, Hosts: []scanner.Host{}}
+		fmt.Fprintln(stderr, "interrupted during the name lookup, nothing was scanned")
+	case err != nil:
 		return fail("%s", err)
-	}
-	if len(skipped) > 0 {
-		fmt.Fprintf(stderr, "note: %s also resolves to %v; scanning %s only\n", scanner.Clean(target, 100), skipped, hosts[0])
+	default:
+		if len(others) > 0 {
+			fmt.Fprintf(stderr, "note: %s also resolves to %v; scanning %s only\n", scanner.Clean(target, 100), others, hosts[0])
+		}
+		local, err := net.InterfaceAddrs()
+		if err != nil {
+			return fail("cannot read network interfaces: %s", err)
+		}
+		hosts, broadcast := scanner.SplitBroadcast(hosts, local)
+		res := scanner.Scan(ctx, hosts, list, scanner.Options{
+			Workers: *workers, Rate: *rate, Timeout: *timeout, BannerTimeout: *banner,
+		})
+		rep = scanner.NewReport(target, res)
+		for _, a := range broadcast {
+			rep.Skipped = append(rep.Skipped, scanner.Skipped{Address: a.String(), Reason: "broadcast address"})
+		}
 	}
 
-	res := scanner.Scan(ctx, hosts, list, scanner.Options{
-		Workers: *workers, Rate: *rate, Timeout: *timeout, BannerTimeout: *banner,
-	})
-	rep := scanner.NewReport(target, res)
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(rep); err != nil {
-			return fail("%s", err)
-		}
+		err = enc.Encode(rep)
 	} else {
-		rep.WriteText(stdout, useColor(stdout, *noColor))
+		err = rep.WriteText(stdout, useColor(stdout, *noColor), textWidth(stdout))
+	}
+	if err != nil {
+		return fail("writing output: %s", scanner.Clean(err.Error(), 200))
 	}
 	if !rep.Complete {
 		return 2

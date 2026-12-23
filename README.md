@@ -38,7 +38,7 @@ Or build it with Go 1.26.12 or newer (Go 1.21 and later download it on demand
 unless `GOTOOLCHAIN=local` is set):
 
 ```
-go install github.com/zxndmxn/port-scanner@v0.1.0
+go install github.com/zxndmxn/port-scanner@v0.1.1
 ```
 
 ## Usage
@@ -61,35 +61,40 @@ port-scanner [flags] HOST|CIDR
 
 Flags go before the target. A host name with several addresses is scanned on one
 of them, IPv4 first, and the others are named on stderr. A range is scanned in
-full, including the network and broadcast addresses. When a range has several
-hosts, only those with an open port are listed; the rest are counted.
+full, including the network address. The broadcast address of a network this
+machine is on cannot take a TCP connection, so it is listed as skipped. When a
+range has several hosts, only those with an open port are listed; the rest are
+counted.
 
 Closed and filtered ports get their own rows when a host has 20 or fewer of that
 state. Above that they are counted, and `--json` lists them as ranges in
 `closed_ports` and `filtered_ports`.
 
 **Exit codes:** `0` the scan finished, `2` usage error, a probe that could not
-be made, or an interrupted scan. Open ports do not change the exit code.
+be made, output that could not be written, or an interrupted scan. Open ports do not change the exit code.
 
 ## The three states
 
 | State | What happened |
 |-------|---------------|
 | open | The connection was accepted. |
-| closed | The connection was refused. |
-| filtered | No answer within `--timeout`, or an "unreachable" or "prohibited" reply. It does not mean closed. |
+| closed | The connection was refused: a TCP reset, or an ICMP port-unreachable reply. |
+| filtered | No answer within `--timeout`, or an ICMP reply saying the host, network or protocol is unreachable or prohibited. It does not mean closed. |
 
 If this machine itself cannot make an attempt (no route to the network, no free
 local ports), the port gets no state. The scan reports how many probes failed
 and exits 2 instead of calling them filtered.
 
-Ctrl+C stops the scan, prints what was found so far and exits 2. A second
-Ctrl+C kills it.
+Ctrl+C stops the scan, prints what was found so far and exits 2, also when only
+banners were still being read. Ports and hosts it never reached are counted as
+not scanned, and `--json` says `"interrupted": true`. A second Ctrl+C kills it.
 
 ## Banners
 
 Up to 256 bytes are read from each open port, until the first newline or the
-banner timeout. Control and formatting characters are removed. Nothing is ever
+banner timeout. Control, formatting and blank characters are removed. Text
+output cuts a banner to fit the terminal width, or `COLUMNS`, or 80 columns when
+there is neither, and ends it with `…`. `--json` keeps all of it. Nothing is ever
 sent, so services that wait for the client to speak first, such as HTTP and TLS,
 show no banner.
 
@@ -140,9 +145,9 @@ test is skipped on a machine without IPv6.
 To rebuild a release binary byte for byte, use a clean checkout of its tag:
 
 ```
-git checkout v0.1.0
+git checkout v0.1.1
 GOTOOLCHAIN=go1.26.12 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags "-s -w -X main.version=v0.1.0" -o port-scanner-linux-amd64 .
+  go build -trimpath -ldflags "-s -w -X main.version=v0.1.1" -o port-scanner-linux-amd64 .
 ```
 
 ## License

@@ -191,7 +191,7 @@ func TestInterrupt(t *testing.T) {
 		t.Errorf("partial report wrong: %+v", rep)
 	}
 	var out bytes.Buffer
-	rep.WriteText(&out, false)
+	rep.WriteText(&out, false, 80)
 	if !strings.Contains(out.String(), "interrupted: 1 of 1001 probes done") {
 		t.Errorf("output:\n%s", out.String())
 	}
@@ -302,7 +302,7 @@ func TestManyHosts(t *testing.T) {
 	hosts, _ := expand("127.0.0.0/30")
 	rep := NewReport("127.0.0.0/30", Scan(context.Background(), hosts, []uint16{1, 2}, o))
 	var out bytes.Buffer
-	rep.WriteText(&out, false)
+	rep.WriteText(&out, false, 80)
 	want := "4 hosts with no open port not listed\n4 hosts: 0 open, 8 closed, 0 filtered\n"
 	if out.String() != want {
 		t.Errorf("got %q", out.String())

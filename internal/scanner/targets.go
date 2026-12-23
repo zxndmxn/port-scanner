@@ -21,6 +21,9 @@ func Resolve(ctx context.Context, target string) (addrs, skipped []netip.Addr, e
 		return addrs, nil, err
 	}
 	if a, err := netip.ParseAddr(target); err == nil {
+		if !validZone(a.Zone()) {
+			return nil, nil, fmt.Errorf("invalid IPv6 zone in %s", Clean(target, 100))
+		}
 		return []netip.Addr{a}, nil, nil
 	}
 	if target == "" {
@@ -46,6 +49,48 @@ func Resolve(ctx context.Context, target string) (addrs, skipped []netip.Addr, e
 		}
 	}
 	return []netip.Addr{found[pick].Unmap()}, skipped, nil
+}
+
+// validZone accepts what an interface name or index can look like.
+func validZone(zone string) bool {
+	for _, r := range zone {
+		if r <= ' ' || r > '~' || r == '[' || r == ']' {
+			return false
+		}
+	}
+	return true
+}
+
+// SplitBroadcast removes the broadcast addresses of the IPv4 networks this
+// machine is on. Linux refuses a TCP connection to them. local is the output of
+// net.InterfaceAddrs.
+func SplitBroadcast(hosts []netip.Addr, local []net.Addr) (rest, broadcast []netip.Addr) {
+	found := map[netip.Addr]bool{netip.AddrFrom4([4]byte{255, 255, 255, 255}): true}
+	for _, l := range local {
+		n, ok := l.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, mask := n.IP.To4(), n.Mask
+		ones, bits := mask.Size()
+		// /31 and /32 have no broadcast address.
+		if ip == nil || bits != 32 || ones > 30 {
+			continue
+		}
+		var b [4]byte
+		for i := range b {
+			b[i] = ip[i] | ^mask[i]
+		}
+		found[netip.AddrFrom4(b)] = true
+	}
+	for _, h := range hosts {
+		if found[h] {
+			broadcast = append(broadcast, h)
+		} else {
+			rest = append(rest, h)
+		}
+	}
+	return rest, broadcast
 }
 
 func expand(cidr string) ([]netip.Addr, error) {

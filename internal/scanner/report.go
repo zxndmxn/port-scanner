@@ -9,6 +9,13 @@ import (
 // listLimit: closed or filtered ports get their own rows only up to this many.
 const listLimit = 20
 
+// bannerColumn is where the banner starts in a text row; minBanner is the
+// least shown of it on a very narrow terminal.
+const (
+	bannerColumn = 38
+	minBanner    = 8
+)
+
 const (
 	reset = "\x1b[0m"
 	lime  = "\x1b[38;5;118m" // lime green, the accent
@@ -19,14 +26,22 @@ const (
 
 // Report is the scan in the shape that is printed and encoded.
 type Report struct {
-	Target   string `json:"target"`
-	Ports    string `json:"ports"`
-	Complete bool   `json:"complete"`
-	Probes   int    `json:"probes"`
-	Done     int    `json:"probes_done"`
-	Errors   int    `json:"errors"`
-	Error    string `json:"first_error,omitempty"`
-	Hosts    []Host `json:"hosts"`
+	Target      string    `json:"target"`
+	Ports       string    `json:"ports"`
+	Complete    bool      `json:"complete"`
+	Interrupted bool      `json:"interrupted"`
+	Probes      int       `json:"probes"`
+	Done        int       `json:"probes_done"`
+	Errors      int       `json:"errors"`
+	Error       string    `json:"first_error,omitempty"`
+	Skipped     []Skipped `json:"skipped,omitempty"`
+	Hosts       []Host    `json:"hosts"`
+}
+
+// Skipped is an address in the target that was left out on purpose.
+type Skipped struct {
+	Address string `json:"address"`
+	Reason  string `json:"reason"`
 }
 
 // Host is the findings for one address.
@@ -35,6 +50,7 @@ type Host struct {
 	Open          []OpenPort `json:"open"`
 	Closed        int        `json:"closed"`
 	Filtered      int        `json:"filtered"`
+	NotScanned    int        `json:"not_scanned"` // interrupted or failed
 	ClosedPorts   string     `json:"closed_ports,omitempty"`
 	FilteredPorts string     `json:"filtered_ports,omitempty"`
 	closed        []uint16
@@ -51,13 +67,15 @@ type OpenPort struct {
 // NewReport groups a result by host.
 func NewReport(target string, r *Result) *Report {
 	rep := &Report{
-		Target:   Clean(target, 260),
-		Ports:    Ranges(r.Ports),
-		Complete: r.Done == r.Total() && r.Errors == 0,
-		Probes:   r.Total(),
-		Done:     r.Done,
-		Errors:   r.Errors,
-		Error:    r.Error,
+		Target:      Clean(target, 260),
+		Ports:       Ranges(r.Ports),
+		Complete:    !r.Interrupted && r.Done == r.Total() && r.Errors == 0,
+		Interrupted: r.Interrupted,
+		Probes:      r.Total(),
+		Done:        r.Done,
+		Errors:      r.Errors,
+		Error:       r.Error,
+		Hosts:       []Host{},
 	}
 	for h, addr := range r.Hosts {
 		host := Host{Address: addr.String(), Open: []OpenPort{}}
@@ -69,6 +87,8 @@ func NewReport(target string, r *Result) *Report {
 				host.closed = append(host.closed, port)
 			case Filtered:
 				host.filtered = append(host.filtered, port)
+			default:
+				host.NotScanned++
 			}
 		}
 		host.Closed, host.Filtered = len(host.closed), len(host.filtered)
@@ -80,7 +100,9 @@ func NewReport(target string, r *Result) *Report {
 
 // WriteText prints the report. color adds escapes only; the layout is the same
 // without them. With several hosts, those with no open port are only counted.
-func (rep *Report) WriteText(w io.Writer, color bool) {
+// Rows are cut to width columns. The first write error is returned.
+func (rep *Report) WriteText(out io.Writer, color bool, width int) error {
+	w := &firstError{w: out}
 	paint := func(code, s string) string {
 		if !color {
 			return s
@@ -88,6 +110,7 @@ func (rep *Report) WriteText(w io.Writer, color bool) {
 		return code + s + reset
 	}
 	row := func(port uint16, state, code, service, banner string) {
+		banner = fit(banner, max(width-bannerColumn, minBanner))
 		if service != "" || banner != "" {
 			line := fmt.Sprintf("  %-10s %s", fmt.Sprintf("%d/tcp", port), paint(code, fmt.Sprintf("%-9s", state)))
 			if banner != "" {
@@ -99,11 +122,22 @@ func (rep *Report) WriteText(w io.Writer, color bool) {
 		fmt.Fprintf(w, "  %-10s %s\n", fmt.Sprintf("%d/tcp", port), paint(code, state))
 	}
 
-	open, closed, filtered, quiet := 0, 0, 0, 0
+	for _, s := range rep.Skipped {
+		fmt.Fprintf(w, "skipped %s (%s)\n", s.Address, s.Reason)
+	}
+	open, closed, filtered, missed := 0, 0, 0, 0
+	quiet, partly, untouched := 0, 0, 0
 	for _, h := range rep.Hosts {
-		open, closed, filtered = open+len(h.Open), closed+h.Closed, filtered+h.Filtered
+		open, closed, filtered, missed = open+len(h.Open), closed+h.Closed, filtered+h.Filtered, missed+h.NotScanned
 		if len(rep.Hosts) > 1 && len(h.Open) == 0 {
-			quiet++
+			switch {
+			case h.NotScanned == 0:
+				quiet++
+			case h.Closed+h.Filtered == 0:
+				untouched++
+			default:
+				partly++
+			}
 			continue
 		}
 		fmt.Fprintln(w, paint(bold, h.Address))
@@ -142,18 +176,58 @@ func (rep *Report) WriteText(w io.Writer, color bool) {
 				f = f[1:]
 			}
 		}
-		fmt.Fprintf(w, "  %d open, %d closed, %d filtered\n\n", len(h.Open), h.Closed, h.Filtered)
+		fmt.Fprintf(w, "  %d open, %d closed, %d filtered%s\n\n", len(h.Open), h.Closed, h.Filtered, notScanned(h.NotScanned))
 	}
 	if len(rep.Hosts) > 1 {
 		if quiet > 0 {
-			fmt.Fprintf(w, "%d hosts with no open port not listed\n", quiet)
+			fmt.Fprintf(w, "%s with no open port not listed\n", count(quiet, "host"))
 		}
-		fmt.Fprintf(w, "%d hosts: %d open, %d closed, %d filtered\n", len(rep.Hosts), open, closed, filtered)
+		if partly > 0 {
+			fmt.Fprintf(w, "%s only partly scanned, no open port so far\n", count(partly, "host"))
+		}
+		if untouched > 0 {
+			fmt.Fprintf(w, "%s not scanned\n", count(untouched, "host"))
+		}
+		fmt.Fprintf(w, "%s: %d open, %d closed, %d filtered", count(len(rep.Hosts), "host"), open, closed, filtered)
+		if missed > 0 {
+			fmt.Fprintf(w, ", %s not scanned", count(missed, "port"))
+		}
+		fmt.Fprintln(w)
 	}
-	if rep.Done < rep.Probes {
-		fmt.Fprintln(w, paint(amber, fmt.Sprintf("interrupted: %d of %d probes done, results are partial", rep.Done, rep.Probes)))
+	if rep.Interrupted {
+		fmt.Fprintln(w, paint(amber, fmt.Sprintf("interrupted: %d of %s done, results are partial", rep.Done, count(rep.Probes, "probe"))))
 	}
 	if rep.Errors > 0 {
-		fmt.Fprintln(w, paint(amber, fmt.Sprintf("%d probes failed on this machine: %s", rep.Errors, rep.Error)))
+		fmt.Fprintln(w, paint(amber, fmt.Sprintf("%s failed on this machine: %s", count(rep.Errors, "probe"), rep.Error)))
 	}
+	return w.err
+}
+
+// count writes "1 host" or "2 hosts".
+func count(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
+}
+
+func notScanned(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d not scanned", n)
+}
+
+type firstError struct {
+	w   io.Writer
+	err error
+}
+
+func (f *firstError) Write(p []byte) (int, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	n, err := f.w.Write(p)
+	f.err = err
+	return n, err
 }

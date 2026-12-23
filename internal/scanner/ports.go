@@ -26,14 +26,15 @@ func ParsePorts(spec string) ([]uint16, error) {
 	for _, part := range strings.Split(spec, ",") {
 		lo, hi, isRange := strings.Cut(strings.TrimSpace(part), "-")
 		a, err := parsePort(lo)
-		if err != nil {
-			return nil, err
-		}
 		b := a
-		if isRange {
-			if b, err = parsePort(hi); err != nil {
-				return nil, err
+		if isRange && err == nil {
+			b, err = parsePort(hi)
+		}
+		if err != nil {
+			if isRange {
+				return nil, fmt.Errorf(`invalid port range "%s" (want two ports 1 to 65535, no spaces)`, Clean(part, 40))
 			}
+			return nil, err
 		}
 		if b < a {
 			return nil, fmt.Errorf("port range %d-%d runs backwards", a, b)
